@@ -211,6 +211,18 @@ def _matches_runtime_filters(job: dict, runtime_filters: dict) -> bool:
     return True
 
 
+def _is_egypt_location(job: dict) -> bool:
+    """Hard requirement: the job's own displayed location must actually mention Egypt.
+
+    LinkedIn's guest search endpoint doesn't really filter by location text like
+    "Remote" — it silently falls back to returning globally scattered jobs (Canada,
+    Latvia, China, etc.) instead of erroring. Sorting Egypt-first isn't enough to
+    stop those from appearing, so this filters them out entirely regardless of
+    which search (--country/--state or a location in extra_locations) found them.
+    """
+    return bool(EGYPT_LOCATIONS_RE.search((job.get("location") or "").lower()))
+
+
 # --------------------------------------------------------------------------
 # Ranking: push Egypt-located / remote / recently-posted jobs to the top
 # --------------------------------------------------------------------------
@@ -241,31 +253,41 @@ def run_once(config: dict) -> None:
     runtime_filters = config.get("runtime_filters", {})
     new_matches = []
 
+    # Always search the configured primary location (e.g. "Remote") plus any
+    # extra locations (e.g. "Egypt") so Egypt/Cairo-based postings that aren't
+    # tagged remote still get pulled in, on top of the Egypt-first sort below.
+    locations = [li_cfg["location"]] + [
+        loc for loc in li_cfg.get("extra_locations", []) if loc != li_cfg["location"]
+    ]
+
     for term in li_cfg["search_terms"]:
-        print(f"[linkedin] Searching '{term}' in '{li_cfg['location']}'...")
-        jobs = fetch_jobs(term, li_cfg["location"], li_cfg.get("results_per_search", RESULTS_PER_PAGE))
-        jobs = sorted(jobs, key=_job_priority)
+        for location in locations:
+            print(f"[linkedin] Searching '{term}' in '{location}'...")
+            jobs = fetch_jobs(term, location, li_cfg.get("results_per_search", RESULTS_PER_PAGE))
+            jobs = sorted(jobs, key=_job_priority)
 
-        for job in jobs:
-            if not matches(job["title"], config["include_keywords"], config.get("exclude_keywords")):
-                continue
-            if not _matches_runtime_filters(job, runtime_filters):
-                continue
-            if not is_new(SOURCE, job["job_id"]):
-                continue
+            for job in jobs:
+                if not _is_egypt_location(job):
+                    continue
+                if not matches(job["title"], config["include_keywords"], config.get("exclude_keywords")):
+                    continue
+                if not _matches_runtime_filters(job, runtime_filters):
+                    continue
+                if not is_new(SOURCE, job["job_id"]):
+                    continue
 
-            mark_seen(
-                SOURCE,
-                job["job_id"],
-                job["title"],
-                job["company"],
-                job["location"],
-                job["url"],
-                experience=job.get("experience"),
-                posted_time=job.get("posted_time"),
-                workplace_type=job.get("workplace_type"),
-            )
-            new_matches.append(job)
+                mark_seen(
+                    SOURCE,
+                    job["job_id"],
+                    job["title"],
+                    job["company"],
+                    job["location"],
+                    job["url"],
+                    experience=job.get("experience"),
+                    posted_time=job.get("posted_time"),
+                    workplace_type=job.get("workplace_type"),
+                )
+                new_matches.append(job)
 
     if new_matches:
         print(f"[linkedin] {len(new_matches)} new matching job(s) found.")
